@@ -21,6 +21,8 @@ from app.services.market_cache_service import (
     refresh_quote_cache,
 )
 from app.services.market_providers import ProviderUnavailable
+from app.services.massive_ingestion import nyse_calendar_today
+from app.services.exchange_calendar import expected_session_dates
 from app.services.price_service import AlphaVantageError, get_live_price, get_stock_quote
 from app.services.scheduled_jobs import refresh_market_caches
 from app.scripts import refresh_market_data
@@ -440,6 +442,59 @@ def test_scheduler_uses_one_massive_batch_above_fifty(monkeypatch):
     assert calls == [("hot", 80, "massive")]
     assert summary["hot"]["source"] == "massive"
     assert summary["daily"] == {"requested": 0, "refreshed": 0, "error_count": 0, "source": "massive"}
+
+
+def test_scheduler_refreshes_all_massive_symbols_and_reports_market_gaps(db_session, monkeypatch):
+    today = nyse_calendar_today()
+    target = latest_entitled_session(today)
+    prior = expected_session_dates(target - timedelta(days=7), target)[-2]
+    monkeypatch.setattr(settings, "massive_api_key", "unit-key")
+    monkeypatch.setattr(settings, "market_quote_source", "massive")
+    monkeypatch.setattr(settings, "scheduled_market_daily_limit", 1)
+    monkeypatch.setattr("app.services.scheduled_jobs.expected_session_dates", lambda *_: [prior, target])
+    for symbol in ("PANW", "AAPL", "MISSING", "STALE"):
+        db_session.add(MarketSymbol(
+            symbol=symbol, company_name=symbol, exchange="NASDAQ", is_etf=False,
+            is_active=True, is_test=False, refresh_tier="daily",
+        ))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    db_session.add(MarketQuoteCache(symbol="STALE", price=10, volume=1,
+                                    quote_at=now - timedelta(days=12), fetched_at=now, source="massive"))
+    db_session.commit()
+    calls = []
+
+    def grouped(_provider, day, _key, *, adjusted=False):
+        calls.append((day, adjusted))
+        return {"status": "OK", "adjusted": adjusted, "resultsCount": 2, "results": [
+            {"T": symbol, "o": 100, "h": 102, "l": 99, "c": 101, "v": 10,
+             "t": int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp() * 1000)}
+            for symbol in ("PANW", "AAPL")
+        ]}
+
+    monkeypatch.setattr("app.services.market_cache_service.http_get_massive", grouped)
+    # The ingestion helper's default client is bound at definition time.
+    from app.services.massive_ingestion import ingest_one_day
+    monkeypatch.setattr("app.services.scheduled_jobs.ingest_one_day",
+                        lambda *args, **kwargs: ingest_one_day(*args, http_get=grouped, **kwargs))
+
+    report = refresh_market_caches(db_session)
+
+    assert calls == [(target, False), (prior, True), (target, True)]
+    assert report["quotes"]["refreshed"] == 2
+    assert report["history"]["rows_written"] == 4
+    assert report["coverage"] == {
+        "target_session": target.isoformat(), "eligible_stocks": 4, "missing_quotes": 1,
+        "invalid_quotes": 0, "stale_quotes": 1, "quotes_behind_target": 1, "missing_daily_bars": 2,
+    }
+    assert db_session.get(MarketQuoteCache, "PANW").price == Decimal("101")
+
+    def unavailable(*args, **kwargs):
+        raise ProviderUnavailable("down")
+    monkeypatch.setattr("app.services.market_cache_service.http_get_massive", unavailable)
+    repeated = refresh_market_caches(db_session)
+    assert repeated["quotes"] == {"error": "ProviderUnavailable"}
+    assert repeated["history"]["sessions_written"] == 0
+    assert repeated["coverage"] == report["coverage"]
 
 
 def test_massive_refresh_with_an_empty_key_uses_yahoo(db_session, monkeypatch):

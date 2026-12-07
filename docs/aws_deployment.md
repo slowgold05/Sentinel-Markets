@@ -28,6 +28,12 @@ The running API receives `DATABASE_URL` for the restricted role, `JWT_SECRET`, `
 
 Private ECR pulls failed here even though the repository policy matched Lightsail's puller role. A public image activated successfully, and direct uploads into Lightsail worked. The project's managed resource policy is a likely cause of the private ECR failure; it was not proven from a service-side denial log. The two unused ECR repositories were removed. Use [AWS's direct image upload procedure](https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-pushing-container-images.html) for the next deployment.
 
+## Scheduled market data
+
+With `SCHEDULED_JOBS_ENABLED=true`, `MARKET_QUOTE_SOURCE=massive`, a Massive key, and a positive `SCHEDULED_MARKET_DAILY_LIMIT`, the scheduler refreshes quotes for active listings from the latest completed session. It also fills missing Massive split-adjusted daily sessions from the preceding week for eligible stocks and the index and sector ETFs. Existing Yahoo-backed stocks are refreshed through Yahoo. The production scheduler runs every 24 hours by default.
+
+Inspect API container logs for the `scheduled-job refresh=` entry after each cycle. Its `coverage` counters report the target session, missing and invalid quotes, quotes behind that session, stale quotes under the trading freshness policy, and stocks without a bar for that session. Provider failures and unavailable sessions are reported separately. Consistent provider coverage gaps can leave nonzero totals. Check changes across runs and use [Data coverage](https://fintechapp-preview.gps5zt7wg4yqg.us-east-2.cs.amazonlightsail.com/market/data-coverage) to inspect affected symbols.
+
 ## Database cutover and recovery
 
 The source was the local PostgreSQL 17 database. The public service was disabled to stop writes, a pre-cutover snapshot was taken, and a full custom-format archive was restored on a temporary Lightsail instance with PostgreSQL 17 `pg_restore --single-transaction --clean --if-exists --exit-on-error --no-owner --no-acl`. The schema and data restore completed in one transaction. The operator reapplied grants with `app.scripts.configure_postgres_role`, ran `alembic current` and the combined controls, then re-enabled the service. The empty pre-cutover snapshot and temporary instance were deleted after verification. The source database remains local.

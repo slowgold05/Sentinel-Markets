@@ -124,7 +124,7 @@ def test_chart_parser_checks_provider_identity_and_completed_sessions(monkeypatc
         yahoo_history.fetch_bars(None, "BRK.B", _PRIOR, _END)
 
 
-def test_scheduler_only_loads_yahoo_history_without_massive_key(monkeypatch):
+def test_scheduler_uses_massive_when_configured_and_yahoo_without_a_key(monkeypatch):
     calls = []
     monkeypatch.setattr(settings, "market_quote_source", "massive")
     monkeypatch.setattr(settings, "scheduled_market_daily_limit", 1)
@@ -138,8 +138,9 @@ def test_scheduler_only_loads_yahoo_history_without_massive_key(monkeypatch):
         return {"errors": [], "rate_limited": False}
 
     monkeypatch.setattr(scheduled_jobs, "refresh_yahoo_history", history)
+    monkeypatch.setattr(scheduled_jobs, "_refresh_massive_market_caches", lambda db: {"provider": "massive"})
     monkeypatch.setattr(settings, "massive_api_key", "test-key")
-    assert "history" not in scheduled_jobs.refresh_market_caches(object())
+    assert scheduled_jobs.refresh_market_caches(object()) == {"provider": "massive"}
     monkeypatch.setattr(settings, "massive_api_key", "   ")
     assert scheduled_jobs.refresh_market_caches(object())["history"]["error_count"] == 0
     assert calls == [True]
