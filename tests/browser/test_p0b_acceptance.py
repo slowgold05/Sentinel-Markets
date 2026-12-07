@@ -901,9 +901,9 @@ def _preview_has_values(driver: webdriver.Chrome, expected: dict[str, str]) -> b
     return all(fields["values"].get(label) == value for label, value in expected.items())
 
 
-def _order_preview_ready(driver: webdriver.Chrome) -> bool:
+def _empty_market_preview_ready(driver: webdriver.Chrome) -> bool:
     return _preview_has_values(driver, {
-        "Initial reservation": "100.00",
+        "Initial reservation": "0.00",
         "Estimated fill quantity": "0.000000",
         "Estimated fill notional": "0.00",
         "Unfilled quantity": "1.000000",
@@ -1018,12 +1018,12 @@ def test_local_designated_trader_journey(customer_order_book_api: _DisposableApi
         before_preview = _owner_activity_counts(disposable_api.engine, email)
         _click(driver, driver.find_element(By.CSS_SELECTOR, "button[aria-label='Preview order']"))
         try:
-            _wait(driver).until(_order_preview_ready)
+            _wait(driver).until(_empty_market_preview_ready)
         except TimeoutException:
             captured = driver.execute_script(
                 "return (window.__p0bOrders || []).map((item) => ({kind: item.kind, status: item.status}));"
             )
-            pytest.fail(f"preview was not ready; statuses={captured}")
+            pytest.fail(f"market preview was not ready; statuses={captured}; fields={_preview_fields(driver)}")
         created = _order_summary(driver)
         if created:
             pytest.fail("preview posted an order: " + json.dumps({

@@ -300,7 +300,7 @@ def test_chart_to_ticket_handoff(customer_order_book_api) -> None:
             pytest.fail("blank ticket previewed itself")
 
         t._click_preview(driver)
-        h._wait(driver).until(h._order_preview_ready)
+        h._wait(driver).until(h._empty_market_preview_ready)
         bodies = _preview_bodies(driver)
         if len(bodies) != 1:
             pytest.fail("preview capture mismatch: " + json.dumps({"count": len(bodies)}))
