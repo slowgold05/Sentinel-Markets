@@ -11,7 +11,6 @@ pytest.importorskip("selenium")
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import Select
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -269,7 +268,6 @@ def test_empty_market_ticket(customer_order_book_api) -> None:
         h._open_ticket(driver)
         driver.find_element(By.CSS_SELECTOR, "input[aria-label='Trade symbol']").send_keys(SYMBOL)
         assert driver.find_element(By.CSS_SELECTOR, "input[aria-label='Trade quantity']").get_attribute("value") == "1"
-        Select(driver.find_element(By.CSS_SELECTOR, "select[aria-label='Order type']")).select_by_value("market")
         h._wait(driver).until(lambda current: not current.find_elements(By.CSS_SELECTOR, "input[aria-label='Limit price']"))
         h._install_order_hook(driver, disposable_api.api_url)
         email, engine = disposable_api.email, disposable_api.engine
