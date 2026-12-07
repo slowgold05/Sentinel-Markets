@@ -24,7 +24,7 @@ from app.models.market_symbol import MarketSymbol
 from app.models.price_history_daily import PriceHistoryDaily
 from app.services import exchange_calendar
 from app.services.history_series import AUTO, select_history_series
-from app.services.market_cache_service import _freshness
+from app.services.market_cache_service import _freshness, massive_key_is_set
 
 PRICE_QUANTUM = Decimal("0.000001")
 SYMBOL_MAX_LENGTH = 20
@@ -196,13 +196,16 @@ def _data_status(db: Session) -> dict:
     quote_census = _quote_census(db, clock)
     canonical = _canonical_history(quality_rows, span_rows, session_rows)
 
+    scheduled_provider = None
+    if settings.scheduled_jobs_enabled and settings.scheduled_market_daily_limit:
+        if not massive_key_is_set():
+            scheduled_provider = "yahoo"
+        elif settings.market_quote_source == "massive":
+            scheduled_provider = "massive"
     return {
         "read_at": _iso_z(clock),
         "collection": COLLECTION,
-        "scheduled_history_provider": (
-            "yahoo" if settings.scheduled_jobs_enabled and settings.scheduled_market_daily_limit
-            and not settings.massive_api_key.strip() else None
-        ),
+        "scheduled_history_provider": scheduled_provider,
         "coverage_status": COVERAGE_STATUS,
         "expected_session_count": None,
         "universe": {"active_non_test_symbols": int(universe_count or 0)},

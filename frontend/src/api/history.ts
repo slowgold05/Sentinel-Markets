@@ -15,7 +15,7 @@ export type CanonicalHistorySeries = {
 export type MarketDataStatus = {
   read_at: string;
   collection: "disabled";
-  scheduled_history_provider?: "yahoo" | null;
+  scheduled_history_provider?: "massive" | "yahoo" | null;
   coverage_status: "not_verified";
   expected_session_count: null;
   canonical_history: {

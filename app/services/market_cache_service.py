@@ -298,6 +298,9 @@ def _refresh_massive_quote_cache(
     rows: list[tuple[MarketSymbol, MarketQuoteCache | None]],
     tier: str,
     extra_errors: list[dict],
+    *,
+    session_day: date | None = None,
+    fallback: bool = True,
 ) -> dict:
     requested = len(rows) + len(extra_errors)
     if not rows:
@@ -313,9 +316,11 @@ def _refresh_massive_quote_cache(
             notice=MASSIVE_EOD_NOTICE,
         )
     try:
-        session_day = latest_entitled_session()
+        session_day = session_day or latest_entitled_session()
         bars = fetch_massive_grouped(session_day, settings.massive_api_key, http_get_massive)
     except (ProviderUnavailable, ValueError, KeyError, TypeError, InvalidOperation, ArithmeticError) as exc:
+        if not fallback:
+            raise
         fallback = _refresh_alpha_vantage_quote_cache(db, rows, tier)
         fallback["fallback_from"] = "massive"
         fallback["notice"] = MASSIVE_FALLBACK_NOTICE
@@ -350,7 +355,7 @@ def _refresh_massive_quote_cache(
             errors.append({"symbol": symbol, "detail": _scrub_provider_detail(exc)})
 
     refreshed_fallback = 0
-    if missing_rows:
+    if missing_rows and fallback:
         fallback = _refresh_alpha_vantage_quote_cache(db, missing_rows, tier)
         refreshed_fallback = fallback["refreshed"]
         errors.extend(fallback["errors"])
@@ -366,6 +371,29 @@ def _refresh_massive_quote_cache(
         change_basis_counts=basis_counts,
         notice=MASSIVE_EOD_NOTICE,
     )
+
+
+def refresh_scheduled_massive_quotes(db: Session, session_day: date) -> dict:
+    """Fetch one grouped session for all active symbols missing that close."""
+    rows = (
+        db.query(MarketSymbol, MarketQuoteCache)
+        .outerjoin(MarketQuoteCache, MarketQuoteCache.symbol == MarketSymbol.symbol)
+        .filter(
+            MarketSymbol.is_active.is_(True),
+            MarketSymbol.is_test.is_(False),
+            or_(MarketQuoteCache.quote_at.is_(None), MarketQuoteCache.price <= 0,
+                MarketQuoteCache.quote_at < datetime.combine(session_day, datetime_time.min)),
+        )
+        .all()
+    )
+    result = _refresh_massive_quote_cache(db, rows, "daily", [], session_day=session_day, fallback=False)
+    return {
+        "source": "massive",
+        "requested": result["requested"],
+        "refreshed": result["refreshed"],
+        "error_count": len(result["errors"]),
+        "unavailable": result["requested"] - result["refreshed"] - len(result["errors"]),
+    }
 
 
 def _refresh_alpha_vantage_quote_cache(db: Session, rows: list[tuple[MarketSymbol, MarketQuoteCache | None]], tier: str) -> dict:

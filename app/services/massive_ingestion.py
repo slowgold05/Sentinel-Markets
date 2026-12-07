@@ -2,7 +2,6 @@
 
 The default client calls Massive. That client paces requests and retries HTTP
 429 with a bounded wait. Tests pass a fake ``http_get``, which is not paced.
-Nothing here is registered with the scheduler.
 """
 
 from __future__ import annotations
@@ -96,12 +95,11 @@ def ingest_one_day(db, day, symbols, api_key, http_get=http_get_massive, *, toda
     # to be in that list, or a one-day jump against canonical history is invisible.
     # symbols and as_of stay the filtered set and this session date.
     db.flush()
-    findings = check_bars(
-        [*_latest_prior_bars(db, [bar.symbol for bar in filtered], day, adjustment_type), *filtered],
-        symbols=[bar.symbol for bar in filtered],
-        as_of=day,
-    )
-    flagged = {item["symbol"] for item in findings}
+    prior = {bar.symbol: bar for bar in _latest_prior_bars(db, [bar.symbol for bar in filtered], day, adjustment_type)}
+    flagged = {
+        bar.symbol for bar in filtered
+        if check_bars([prior[bar.symbol], bar] if bar.symbol in prior else [bar], symbols=[bar.symbol], as_of=day)
+    }
 
     written_valid = 0
     written_flagged = 0
