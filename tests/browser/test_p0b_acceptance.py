@@ -901,16 +901,17 @@ def _preview_has_values(driver: webdriver.Chrome, expected: dict[str, str]) -> b
     return all(fields["values"].get(label) == value for label, value in expected.items())
 
 
-def _order_preview_ready(driver: webdriver.Chrome) -> bool:
+def _empty_market_preview_ready(driver: webdriver.Chrome) -> bool:
     return _preview_has_values(driver, {
-        "Initial reservation": "100.00",
+        "Initial reservation": "0.00",
         "Estimated fill quantity": "0.000000",
         "Estimated fill notional": "0.00",
         "Unfilled quantity": "1.000000",
     })
 
 
-def test_local_designated_trader_journey(disposable_api: _DisposableApi) -> None:
+def test_local_designated_trader_journey(customer_order_book_api: _DisposableApi) -> None:
+    disposable_api = customer_order_book_api
     from datetime import datetime, timezone
     from decimal import Decimal
     from sqlalchemy.orm import Session
@@ -1013,17 +1014,16 @@ def test_local_designated_trader_journey(disposable_api: _DisposableApi) -> None
         _install_order_hook(driver, disposable_api.api_url)
         driver.find_element(By.CSS_SELECTOR, "input[aria-label='Trade symbol']").send_keys(SYMBOL)
         assert driver.find_element(By.CSS_SELECTOR, "input[aria-label='Trade quantity']").get_attribute("value") == "1"
-        Select(driver.find_element(By.CSS_SELECTOR, "[data-testid='order-type']")).select_by_value("limit")
-        driver.find_element(By.CSS_SELECTOR, "input[aria-label='Limit price']").send_keys("100")
+        assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='order-type'], [data-testid='order-limit']")
         before_preview = _owner_activity_counts(disposable_api.engine, email)
         _click(driver, driver.find_element(By.CSS_SELECTOR, "button[aria-label='Preview order']"))
         try:
-            _wait(driver).until(_order_preview_ready)
+            _wait(driver).until(_empty_market_preview_ready)
         except TimeoutException:
             captured = driver.execute_script(
                 "return (window.__p0bOrders || []).map((item) => ({kind: item.kind, status: item.status}));"
             )
-            pytest.fail(f"preview was not ready; statuses={captured}")
+            pytest.fail(f"market preview was not ready; statuses={captured}; fields={_preview_fields(driver)}")
         created = _order_summary(driver)
         if created:
             pytest.fail("preview posted an order: " + json.dumps({
@@ -1056,22 +1056,13 @@ def test_local_designated_trader_journey(disposable_api: _DisposableApi) -> None
         )
         _wait(driver).until(lambda current: current.switch_to.active_element.get_attribute("aria-label") == "Confirm paper order")
         driver.switch_to.active_element.send_keys(Keys.ENTER)
-        try:
-            _wait(driver).until(EC.presence_of_element_located((By.XPATH, f"//button[starts-with(@aria-label, 'Cancel {SYMBOL} order ')]")))
-        except TimeoutException:
-            captured = driver.execute_script(
-                "return (window.__p0bOrders || []).map((item) => ({kind: item.kind, status: item.status}));"
-            )
-            toasts = driver.execute_script(
-                "return Array.from(document.querySelectorAll('.toast-item')).map((node) => node.innerText.slice(0, 180));"
-            )
-            pytest.fail(f"resting order was not opened; statuses={captured}; toasts={toasts}")
+        _wait(driver).until(lambda current: _order_summary(current))
         summary = _order_summary(driver)
         redacted = {
             "count": len(summary),
             "statuses": [item["status"] for item in summary],
         }
-        if len(summary) != 1 or summary[0]["status"] != 200 or summary[0]["orderStatus"] != "open":
+        if len(summary) != 1 or summary[0]["status"] != 200 or summary[0]["orderStatus"] != "canceled":
             pytest.fail(f"order capture mismatch: {json.dumps(redacted)}")
         if not summary[0]["hasAuthorization"] or not summary[0]["hasIdempotencyKey"]:
             pytest.fail("captured order was missing authorization or idempotency metadata")
@@ -1095,10 +1086,23 @@ def test_local_designated_trader_journey(disposable_api: _DisposableApi) -> None
                 "replay_status": replay["status"],
                 "same_order": replay["id"] == order_id,
             }))
+        # Seed a legacy resting order separately to exercise its dashboard and cancellation.
+        from sqlalchemy import select
+        from app.models.user import User
+        from app.schemas.order import OrderCreate
+        from app.services.order_book import place_order
+
+        with Session(disposable_api.engine) as db:
+            user = db.execute(select(User).where(User.email == email)).scalar_one()
+            legacy_order, _ = place_order(db, user.id, OrderCreate(
+                symbol=SYMBOL, side="buy", order_type="limit", quantity=Decimal(1), limit_price=Decimal(100),
+            ))
+            order_id = legacy_order.id
+            db.commit()
         driver.refresh()
         _wait(driver).until(EC.presence_of_element_located((By.XPATH, f"//button[@aria-label='Cancel {SYMBOL} order {order_id}']")))
         rows = driver.find_elements(By.XPATH, f"//td/strong[normalize-space()='{SYMBOL}']")
-        assert len(rows) == 1
+        assert len(rows) == 2
 
         driver.get(web + "/dashboard")
         _wait(driver).until(lambda current: _money_after(current, "Buying power") == "$99,900")

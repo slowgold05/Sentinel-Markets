@@ -88,9 +88,9 @@ function validPreview(patch: Partial<OrderPreviewResponse> = {}): OrderPreviewRe
   return {
     symbol: "AAPL",
     side: "buy",
-    order_type: "limit",
+    order_type: "market",
     quantity: "1.000000",
-    limit_price: "100.000000",
+    limit_price: null,
     read_at: "2026-11-06T15:04:05Z",
     quote_observed_at: "2026-11-06T15:00:00Z",
     status: "eligible",
@@ -139,7 +139,7 @@ function placedOrder(patch: Record<string, unknown> = {}) {
     id: 7,
     symbol: "AAPL",
     side: "buy" as const,
-    order_type: "limit" as const,
+    order_type: "market" as const,
     quantity: 1,
     remaining_quantity: 1,
     limit_price: 100 as number | null,
@@ -206,11 +206,10 @@ function clickButton(name: string) {
   fireEvent.click(screen.getByRole("button", { name }));
 }
 
-function draft(quantity = "1", price = "100", symbol = "aapl") {
+function draft(quantity = "1", symbol = "aapl") {
   clickButton("Buy");
   setValue("Trade symbol", symbol);
   setValue("Trade quantity", quantity);
-  setValue("Limit price", price);
 }
 
 async function previewDraft() {
@@ -329,7 +328,8 @@ describe("OrderTicket", () => {
   it("previews a normalized string payload and does not create an order", async () => {
     const invalidate = open();
     expect(screen.queryByRole("heading", { name: "Order preview" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Order type")).toHaveValue("limit");
+    expect(screen.queryByLabelText("Order type")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Limit price")).not.toBeInTheDocument();
     expect(screen.queryByText(leafText("Preview ready"))).not.toBeInTheDocument();
     draft();
     expect(previewOrder).not.toHaveBeenCalled();
@@ -344,9 +344,8 @@ describe("OrderTicket", () => {
     expect(previewOrder).toHaveBeenCalledWith({
       symbol: "AAPL",
       side: "buy",
-      order_type: "limit",
+      order_type: "market",
       quantity: normalizeOrderDecimal("1"),
-      limit_price: normalizeOrderDecimal("100"),
     });
     expect(createOrder).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
@@ -384,7 +383,6 @@ describe("OrderTicket", () => {
   it("opts in only for a market order and confirms the displayed quote", async () => {
     open();
     draft();
-    setValue("Order type", "market");
     const option = screen.getByRole("checkbox", { name: "Simulate at displayed price" });
     expect(option).not.toBeChecked();
     fireEvent.click(option);
@@ -430,20 +428,16 @@ describe("OrderTicket", () => {
       expected_quote_observed_at: "2026-11-06T15:00:00Z",
       symbol: "AAPL",
       side: "buy",
-      order_type: "limit",
+      order_type: "market",
       quantity: "1.000000",
-      limit_price: "100.000000",
       idempotencyKey: expect.stringMatching(UUID),
     });
     expect(submitted.quantity).toBe(previewed.quantity);
-    expect(submitted.limit_price).toBe(previewed.limit_price);
     expect(typeof submitted.quantity).toBe("string");
-    expect(typeof submitted.limit_price).toBe("string");
     expect(submitted).not.toHaveProperty("stepUpCode");
     expect(Object.keys(submitted).sort()).toEqual([
       "expected_quote_observed_at",
       "idempotencyKey",
-      "limit_price",
       "order_type",
       "quantity",
       "side",
@@ -466,7 +460,7 @@ describe("OrderTicket", () => {
   it("sends a 12-digit quantity through unchanged when the desk blocks it", async () => {
     open();
     const exact = "123456789012.123456";
-    draft(exact, exact);
+    draft(exact);
     previewOrder.mockImplementationOnce((payload: OrderPreviewPayload) =>
       Promise.resolve(denied("blocked", "Quantity exceeds the paper desk limit", payload)),
     );
@@ -475,12 +469,9 @@ describe("OrderTicket", () => {
     await waitFor(() => expect(screen.getByText(leafText("Quantity exceeds the paper desk limit"))).toBeInTheDocument());
     const payload = previewOrder.mock.calls[0][0];
     expect(payload.quantity).toBe(normalizeOrderDecimal(exact));
-    expect(payload.limit_price).toBe(normalizeOrderDecimal(exact));
     expect(payload.quantity).toBe(exact);
     expect(typeof payload.quantity).toBe("string");
-    expect(typeof payload.limit_price).toBe("string");
     expect(screen.getByLabelText("Trade quantity")).toHaveValue(exact);
-    expect(screen.getByLabelText("Limit price")).toHaveValue(exact);
     expect(screen.queryByRole("button", { name: "Confirm paper order" })).not.toBeInTheDocument();
     expect(createOrder).not.toHaveBeenCalled();
   });
@@ -500,7 +491,7 @@ describe("OrderTicket", () => {
     expect(createOrder).not.toHaveBeenCalled();
   });
 
-  it("shows a half-cent limit reservation beside a larger fill notional", async () => {
+  it("shows a half-cent estimate beside a larger fill notional", async () => {
     open();
     draft();
     previewOrder.mockResolvedValueOnce(validPreview({
@@ -524,7 +515,6 @@ describe("OrderTicket", () => {
     clickButton("Buy");
     setValue("Trade symbol", "aapl");
     setValue("Trade quantity", "1");
-    fireEvent.change(screen.getByLabelText("Order type"), { target: { value: "market" } });
     previewOrder.mockImplementationOnce((payload: OrderPreviewPayload) => Promise.resolve(echo(payload)));
     clickButton("Preview order");
 
@@ -589,13 +579,10 @@ describe("OrderTicket", () => {
     open();
     draft();
     clickButton("Sell");
-    fireEvent.change(screen.getByLabelText("Order type"), { target: { value: "market" } });
     expect(previewOrder).not.toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
 
     clickButton("Buy");
-    fireEvent.change(screen.getByLabelText("Order type"), { target: { value: "limit" } });
-    setValue("Limit price", "100");
 
     const previewGate = deferred<OrderPreviewResponse>();
     previewOrder.mockImplementationOnce(() => previewGate.promise);
@@ -629,7 +616,7 @@ describe("OrderTicket", () => {
     await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(1));
   });
 
-  it("drops the ready preview when side, type, symbol, quantity, or price changes", async () => {
+  it("drops the ready preview when side, simulation, symbol, or quantity changes", async () => {
     open();
     draft();
 
@@ -640,14 +627,10 @@ describe("OrderTicket", () => {
     }
 
     await readyThen(() => clickButton("Sell"));
-    await readyThen(() => {
-      fireEvent.change(screen.getByLabelText("Order type"), { target: { value: "market" } });
-    });
+    await readyThen(() => fireEvent.click(screen.getByLabelText("Simulate at displayed price")));
+    fireEvent.click(screen.getByLabelText("Simulate at displayed price"));
     await readyThen(() => setValue("Trade symbol", "MSFT"));
     await readyThen(() => setValue("Trade quantity", "2"));
-    fireEvent.change(screen.getByLabelText("Order type"), { target: { value: "limit" } });
-    setValue("Limit price", "100");
-    await readyThen(() => setValue("Limit price", "101"));
     expect(createOrder).not.toHaveBeenCalled();
   });
 
@@ -711,7 +694,7 @@ describe("OrderTicket", () => {
     open();
     draft();
     await previewDraft();
-    expectMoney("100.00");
+    expectMoney("0.00");
 
     previewOrder.mockRejectedValueOnce(new Error("Invalid order preview response"));
     clickButton("Preview order");
@@ -761,7 +744,6 @@ describe("OrderTicket", () => {
     expect(Object.keys(submitted).sort()).toEqual([
       "expected_quote_observed_at",
       "idempotencyKey",
-      "limit_price",
       "order_type",
       "quantity",
       "side",
@@ -779,11 +761,11 @@ describe("OrderTicket", () => {
     );
     clickButton("Preview order");
     await waitFor(() => expect(screen.getByText(leafText("Preview ready"))).toBeInTheDocument());
-    expectMoney("100.00");
+    expectMoney("0.00");
 
     fireEvent.change(screen.getByLabelText("Authenticator code"), { target: { value: "654321" } });
     expect(screen.getByText(leafText("Preview ready"))).toBeInTheDocument();
-    expectMoney("100.00");
+    expectMoney("0.00");
     expect(screen.getByRole("button", { name: "Confirm paper order" })).toBeEnabled();
     expect(previewOrder).toHaveBeenCalledTimes(1);
     expect(createOrder).not.toHaveBeenCalled();
@@ -801,7 +783,7 @@ describe("OrderTicket", () => {
     const first = createOrder.mock.calls[0][0];
     expect(first.idempotencyKey).toMatch(UUID);
     expect(first).not.toHaveProperty("stepUpCode");
-    for (const label of ["Trade symbol", "Trade quantity", "Limit price", "Order type"]) {
+    for (const label of ["Trade symbol", "Trade quantity"]) {
       expect(screen.getByLabelText(label)).toBeDisabled();
     }
     expect(screen.getByRole("button", { name: "Buy" })).toBeDisabled();
@@ -844,15 +826,14 @@ describe("OrderTicket", () => {
     expect(screen.queryByText(leafText("Preview ready"))).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm paper order" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Trade symbol")).toBeEnabled();
-    expect(screen.getByLabelText("Limit price")).toBeEnabled();
     expect(screen.getByRole("button", { name: "Buy" })).toBeEnabled();
 
-    setValue("Limit price", "101");
+    setValue("Trade quantity", "2");
     await previewDraft();
     createOrder.mockResolvedValueOnce(placedOrder());
     clickButton("Confirm paper order");
     await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(2));
-    expect(createOrder.mock.calls[1][0].limit_price).toBe(normalizeOrderDecimal("101"));
+    expect(createOrder.mock.calls[1][0].quantity).toBe(normalizeOrderDecimal("2"));
   });
 
   it("keeps a network attempt unknown when retry is rejected before idempotency lookup", async () => {
@@ -873,7 +854,7 @@ describe("OrderTicket", () => {
     expect(createOrder.mock.calls[1][0]).toEqual(first);
     expect(screen.getByText(leafText(/The outcome of this order is unknown/))).toBeInTheDocument();
     expect(await screen.findByRole("alert")).toHaveTextContent("Too many order attempts");
-    for (const label of ["Trade symbol", "Trade quantity", "Limit price", "Order type"]) {
+    for (const label of ["Trade symbol", "Trade quantity"]) {
       expect(screen.getByLabelText(label)).toBeDisabled();
     }
     expect(screen.getByRole("button", { name: "Buy" })).toBeDisabled();
@@ -910,7 +891,6 @@ describe("OrderTicket", () => {
     open("?symbol=%20aapl%20");
     expect(screen.getByLabelText("Trade symbol")).toHaveValue("AAPL");
     expect(screen.getByLabelText("Trade quantity")).toHaveValue("");
-    expect(screen.getByLabelText("Limit price")).toHaveValue("");
     expect(screen.queryByRole("heading", { name: "Order preview" })).not.toBeInTheDocument();
     expect(previewOrder).not.toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
@@ -926,7 +906,6 @@ describe("OrderTicket", () => {
     open(search);
     expect(screen.getByLabelText("Trade symbol")).toHaveValue("");
     expect(screen.getByLabelText("Trade quantity")).toHaveValue("");
-    expect(screen.getByLabelText("Limit price")).toHaveValue("");
     expect(previewOrder).not.toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
   });
@@ -935,23 +914,20 @@ describe("OrderTicket", () => {
     const ticket = open("?symbol=AAPL");
     setValue("Trade symbol", "MSFT");
     setValue("Trade quantity", "2");
-    setValue("Limit price", "50");
     ticket.navigate("?symbol=IBM");
     expect(screen.getByLabelText("Trade symbol")).toHaveValue("MSFT");
     expect(screen.getByLabelText("Trade quantity")).toHaveValue("2");
-    expect(screen.getByLabelText("Limit price")).toHaveValue("50");
     expect(previewOrder).not.toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
   });
 
   it("keeps a ready preview when the mounted query changes", async () => {
     const ticket = open("?symbol=AAPL");
-    draft("1", "100", "AAPL");
+    draft("1", "AAPL");
     await previewDraft();
     ticket.navigate("?symbol=MSFT");
     expect(screen.getByLabelText("Trade symbol")).toHaveValue("AAPL");
     expect(screen.getByLabelText("Trade quantity")).toHaveValue("1");
-    expect(screen.getByLabelText("Limit price")).toHaveValue("100");
     expect(screen.getByText(leafText("Preview ready"))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Confirm paper order" })).toBeEnabled();
     expect(previewOrder).toHaveBeenCalledTimes(1);
@@ -960,7 +936,7 @@ describe("OrderTicket", () => {
 
   it("keeps a pending confirm across a query change and retries that same request", async () => {
     const ticket = open("?symbol=AAPL");
-    draft("1", "100", "AAPL");
+    draft("1", "AAPL");
     await previewDraft();
     let rejectOrder: (reason: unknown) => void = () => undefined;
     createOrder.mockImplementationOnce(() => new Promise((_resolve, reject) => {
@@ -1039,7 +1015,7 @@ describe("OrderTicket", () => {
     expect(createOrder).toHaveBeenCalledTimes(1);
     const first = createOrder.mock.calls[0][0];
     expect(first.idempotencyKey).toMatch(UUID);
-    for (const label of ["Trade symbol", "Trade quantity", "Limit price", "Order type"]) {
+    for (const label of ["Trade symbol", "Trade quantity"]) {
       expect(screen.getByLabelText(label)).toBeDisabled();
     }
     expect(screen.getByRole("button", { name: "Buy" })).toBeDisabled();
@@ -1051,7 +1027,7 @@ describe("OrderTicket", () => {
     expect(screen.getByText(leafText(/The outcome of this order is unknown/))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry same order" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Confirm paper order" })).not.toBeInTheDocument();
-    for (const label of ["Trade symbol", "Trade quantity", "Limit price", "Order type"]) {
+    for (const label of ["Trade symbol", "Trade quantity"]) {
       expect(screen.getByLabelText(label)).toBeDisabled();
     }
     expect(screen.getByRole("button", { name: "Buy" })).toBeDisabled();
@@ -1091,7 +1067,6 @@ describe("OrderTicket", () => {
     expect(screen.queryByRole("heading", { name: "Order preview" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Trade symbol")).toHaveValue("");
     expect(screen.getByLabelText("Trade quantity")).toHaveValue("");
-    expect(screen.getByLabelText("Limit price")).toHaveValue("");
     expect(screen.getByLabelText("Trade symbol")).toBeEnabled();
     expect(createOrder).toHaveBeenCalledTimes(2);
   });

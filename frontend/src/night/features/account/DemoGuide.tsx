@@ -22,7 +22,7 @@ export function DemoGuide({ owner, state, orders, onDismiss }: { owner: number; 
         <li>Read the receipt for actual fills, then open the holding to see the change.</li>
       </ol>
       <div className="account-actions"><Link ref={preview} className="nk-button" data-variant="primary" data-testid="order-open" to="/trades?ticket=1&symbol=AAPL"
-        onClick={() => { if (!readPersistedOrderAttempt()) saveDraft(owner, {symbol:"AAPL",side:"buy",quantity:"1",orderType:"market",limitPrice:""}); }}>Preview one AAPL share</Link>
+        onClick={() => { if (!readPersistedOrderAttempt()) saveDraft(owner, {symbol:"AAPL",side:"buy",quantity:"1"}); }}>Preview one AAPL share</Link>
         {receipt && <Link className="nk-button" to={'/trades?order=' + receipt.id}>Read AAPL receipt #{receipt.id}</Link>}
         <Button onClick={() => dismiss("done")}>Finish guide</Button></div>
     </> : <div className="account-actions"><p>Practice reading an order estimate and the receipt for one paper share.</p>

@@ -26,21 +26,16 @@ import {
   type PersistedAttempt,
 } from "../utils/orderAttemptStorage";
 
-type OrderType = OrderPreviewPayload["order_type"];
-
 type FieldErrors = {
   symbol?: string;
   quantity?: string;
-  limitPrice?: string;
   stepUp?: string;
 };
 
 type DraftValues = {
   symbol: string;
   quantity: string;
-  limitPrice: string;
   side: TradeSide;
-  orderType: OrderType;
   simulateAtDisplayedPrice: boolean;
 };
 
@@ -110,12 +105,9 @@ function capturedFromPreview(preview: OrderPreviewResponse): PersistedAttempt["p
 
 function draftsMatch(preview: OrderPreviewResponse, draft: DraftValues): boolean {
   if (draft.symbol.trim().toUpperCase() !== preview.symbol) return false;
-  if (draft.side !== preview.side || draft.orderType !== preview.order_type) return false;
+  if (draft.side !== preview.side || preview.order_type !== "market") return false;
   if (normalizeOrderDecimal(draft.quantity) !== preview.quantity) return false;
-  if (preview.order_type === "market") {
-    return Boolean(preview.displayed_quote_confirmation) === draft.simulateAtDisplayedPrice;
-  }
-  return normalizeOrderDecimal(draft.limitPrice) === preview.limit_price;
+  return Boolean(preview.displayed_quote_confirmation) === draft.simulateAtDisplayedPrice;
 }
 
 function isDefinitiveRejection(error: unknown, replay: boolean): boolean {
@@ -161,7 +153,7 @@ function initialSymbolFromSearch(search: URLSearchParams): string {
 
 function readPreviewError(error: unknown): string {
   if (error instanceof Error && error.message === "Invalid order preview request") {
-    return "The ticket could not be previewed. Check the symbol, quantity, and limit price.";
+    return "The ticket could not be previewed. Check the symbol and quantity.";
   }
   if (error instanceof Error && error.message === "Invalid order preview response") {
     return "The preview response could not be read. Earlier figures are hidden. Preview the order again.";
@@ -196,9 +188,6 @@ export function OrderTicket({ owner, onSubmitted }: {owner?: number; onSubmitted
   const [persistedAttempt] = useState(() => readPersistedOrderAttempt(owner));
   const pendingPayload = persistedAttempt?.attempt.payload;
   const [side, setSide] = useState<TradeSide>(pendingPayload?.side ?? saved?.side ?? "buy");
-  const [orderType, setOrderType] = useState<OrderType>(
-    pendingPayload?.order_type ?? saved?.orderType ?? (owner ? "market" : "limit"),
-  );
   const [simulateAtDisplayedPrice, setSimulateAtDisplayedPrice] = useState(
     pendingPayload?.simulate_at_displayed_price ?? false,
   );
@@ -223,9 +212,6 @@ export function OrderTicket({ owner, onSubmitted }: {owner?: number; onSubmitted
   const matches = lookupEnabled && !lookup.isPlaceholderData ? lookup.data?.items ?? [] : [];
   const resolvedSymbol = term === selectedSymbol ? selectedSymbol : matches.find(item => item.symbol === term)?.symbol;
   const [quantity, setQuantity] = useState(pendingPayload?.quantity ?? saved?.quantity ?? (owner ? "1" : ""));
-  const [limitPrice, setLimitPrice] = useState(
-    pendingPayload?.limit_price ?? saved?.limitPrice ?? "",
-  );
   const [stepUpCode, setStepUpCode] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [preview, setPreview] = useState<OrderPreviewResponse | null>(null);
@@ -270,17 +256,15 @@ export function OrderTicket({ owner, onSubmitted }: {owner?: number; onSubmitted
   const draftRef = useRef<DraftValues>({
     symbol: "",
     quantity: "",
-    limitPrice: "",
     side: "buy",
-    orderType: "limit",
     simulateAtDisplayedPrice: false,
   });
 
   useEffect(() => {
-    const draft = { symbol, quantity, side, orderType, limitPrice, entrySymbol };
+    const draft = { symbol, quantity, side, entrySymbol };
     saveDraft(owner, draft);
-  }, [owner, symbol, quantity, side, orderType, limitPrice, entrySymbol]);
-  const draft: DraftValues = { symbol, quantity, limitPrice, side, orderType, simulateAtDisplayedPrice };
+  }, [owner, symbol, quantity, side, entrySymbol]);
+  const draft: DraftValues = { symbol, quantity, side, simulateAtDisplayedPrice };
   // Handlers read these refs to see the latest committed values. Sync them at commit,
   // before any handler can run, so a discarded render never leaks into a confirmation.
   useLayoutEffect(() => {
@@ -335,10 +319,7 @@ export function OrderTicket({ owner, onSubmitted }: {owner?: number; onSubmitted
       setSelectedSymbol(null);
     }
     if (patch.quantity !== undefined) setQuantity(patch.quantity);
-    if (patch.limitPrice !== undefined) setLimitPrice(patch.limitPrice);
     if (patch.side !== undefined) setSide(patch.side);
-    if (patch.orderType !== undefined) setOrderType(patch.orderType);
-    if (patch.orderType === "limit") setSimulateAtDisplayedPrice(false);
     if (patch.simulateAtDisplayedPrice !== undefined) setSimulateAtDisplayedPrice(patch.simulateAtDisplayedPrice);
   }
 
@@ -359,31 +340,21 @@ export function OrderTicket({ owner, onSubmitted }: {owner?: number; onSubmitted
     if (nextQuantity === null) {
       errors.quantity = "Enter a quantity greater than zero, with up to 6 decimal places.";
     }
-    let nextLimit: string | null = null;
-    if (values.orderType === "limit") {
-      nextLimit = normalizeOrderDecimal(values.limitPrice);
-      if (nextLimit === null) {
-        errors.limitPrice = "Enter a limit price greater than zero, with up to 6 decimal places.";
-      }
-    }
     setFieldErrors(errors);
     if (
       nextSymbol === "" ||
       nextSymbol.length > 20 || /\s/.test(nextSymbol) ||
-      nextQuantity === null ||
-      (values.orderType === "limit" && nextLimit === null)
+      nextQuantity === null
     ) {
       return null;
     }
     const payload: OrderPreviewPayload = {
       symbol: nextSymbol,
       side: values.side,
-      order_type: values.orderType,
+      order_type: "market",
       quantity: nextQuantity,
     };
-    if (values.orderType === "limit" && nextLimit !== null) {
-      payload.limit_price = nextLimit;
-    } else if (values.orderType === "market" && values.simulateAtDisplayedPrice) {
+    if (values.simulateAtDisplayedPrice) {
       payload.simulate_at_displayed_price = true;
     }
     return payload;
@@ -596,21 +567,6 @@ export function OrderTicket({ owner, onSubmitted }: {owner?: number; onSubmitted
             onChange={(event) => invalidateFinancialDraft({ quantity: event.target.value })}
             placeholder="1" spellCheck={false} value={quantity} />
         </Field>
-        <Field id="order-type" label="Order type">
-          <select aria-label="Order type" disabled={financialLocked} data-testid="order-type" value={orderType}
-            onChange={(event) => invalidateFinancialDraft({ orderType: event.target.value === "market" ? "market" : "limit" })}>
-            <option value="market">Market</option>
-            <option value="limit">Limit</option>
-          </select>
-        </Field>
-        {orderType === "limit" && (
-          <Field id="order-limit-price" label="Limit price" error={fieldErrors.limitPrice}>
-            <input aria-label="Limit price" autoComplete="off" className="execution-number" disabled={financialLocked}
-              data-testid="order-limit" inputMode="decimal"
-              onChange={(event) => invalidateFinancialDraft({ limitPrice: event.target.value })}
-              placeholder="150.00" spellCheck={false} value={limitPrice} />
-          </Field>
-        )}
       </div>
       {resolvedSymbol && (
         <section aria-label={`${resolvedSymbol} daily price history`} className="execution-chart execution-preview">
@@ -618,16 +574,12 @@ export function OrderTicket({ owner, onSubmitted }: {owner?: number; onSubmitted
           <SymbolSparkline key={resolvedSymbol} symbol={resolvedSymbol} range="1m" ticket />
         </section>
       )}
-      {orderType === "market" && (
-        <label>
-          <input type="checkbox" checked={simulateAtDisplayedPrice} disabled={financialLocked}
-            onChange={(event) => invalidateFinancialDraft({ simulateAtDisplayedPrice: event.target.checked })} />
-          Simulate at displayed price
-        </label>
-      )}
-      <p className="execution-muted">
-        {orderType === "market" ? "Unfilled market shares are canceled." : "Unfilled limit shares stay open."}
-      </p>
+      <label>
+        <input type="checkbox" checked={simulateAtDisplayedPrice} disabled={financialLocked}
+          onChange={(event) => invalidateFinancialDraft({ simulateAtDisplayedPrice: event.target.checked })} />
+        Simulate at displayed price
+      </label>
+      <p className="execution-muted">Unfilled market shares are canceled.</p>
       <Button data-testid="order-preview" aria-label="Preview order" type="submit"
         variant={showConfirm || outcomeUnknown ? "quiet" : "primary"}
         busy={previewPending} disabled={financialLocked}>

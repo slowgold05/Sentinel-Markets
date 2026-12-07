@@ -1,11 +1,11 @@
-export type TicketDraft = { symbol: string; quantity: string; side: "buy"|"sell"; orderType: "market"|"limit"; limitPrice: string };
+export type TicketDraft = { symbol: string; quantity: string; side: "buy"|"sell" };
 const key = (owner: number) => "sentinel.ticket." + owner;
 export function loadDraft(owner?: number): TicketDraft | null {
   if (!owner) return null;
   try {
     const draft = JSON.parse(sessionStorage.getItem(key(owner)) ?? "null");
-    if (draft && ["symbol","quantity","limitPrice"].every(k => typeof draft[k] === "string") &&
-      ["buy","sell"].includes(draft.side) && ["market","limit"].includes(draft.orderType)) return draft;
+    if (draft && ["symbol","quantity"].every(k => typeof draft[k] === "string") &&
+      ["buy","sell"].includes(draft.side)) return draft;
   } catch { /* Ignore inaccessible or malformed storage. */ }
   return null;
 }

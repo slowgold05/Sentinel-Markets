@@ -13,7 +13,6 @@ pytest.importorskip("selenium")
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.ui import Select
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -27,15 +26,16 @@ from app.models.market_symbol import MarketSymbol
 
 pytestmark = pytest.mark.skipif(os.environ.get("P0B_BROWSER") != "1", reason="Set P0B_BROWSER=1")
 disposable_api = h.disposable_api
+customer_order_book_api = h.customer_order_book_api
 SYMBOL = "P3HANDOFF"
 ARTIFACTS = h.REPO_ROOT / ".local-tools" / "p3b-chart-ticket"
 LINK = "Trade this symbol"
-_DETAIL_TEXT = ("Open with no quantity executed yet.", "No recorded fills.")
+_DETAIL_TEXT = ("Canceled with no quantity executed.", "No recorded fills.")
 _DETAIL_VALUES = {
     "Original": "1.000000",
     "Filled": "0.000000",
     "Remaining": "1.000000",
-    "Limit": "100.000000 USD",
+    "Limit": "Market",
 }
 
 
@@ -230,7 +230,8 @@ def _capture_chart(driver, chart_path, link_path) -> None:
     t._shot(driver, link, link_path)
 
 
-def test_chart_to_ticket_handoff(disposable_api) -> None:
+def test_chart_to_ticket_handoff(customer_order_book_api) -> None:
+    disposable_api = customer_order_book_api
     password = os.environ.get("P0B_TRADER_PASSWORD", "")
     if not password:
         pytest.fail("P0B_TRADER_PASSWORD is required")
@@ -298,20 +299,17 @@ def test_chart_to_ticket_handoff(disposable_api) -> None:
         if h._order_summary(driver) or _preview_bodies(driver):
             pytest.fail("blank ticket previewed itself")
 
-        Select(driver.find_element(By.CSS_SELECTOR, "[data-testid='order-type']")).select_by_value("limit")
-        limit = driver.find_element(By.CSS_SELECTOR, "input[aria-label='Limit price']")
-        limit.send_keys("100")
         t._click_preview(driver)
-        h._wait(driver).until(h._order_preview_ready)
+        h._wait(driver).until(h._empty_market_preview_ready)
         bodies = _preview_bodies(driver)
         if len(bodies) != 1:
             pytest.fail("preview capture mismatch: " + json.dumps({"count": len(bodies)}))
         body = bodies[0]
-        allowed = {"symbol", "side", "order_type", "quantity", "limit_price"}
-        if set(body) - allowed or body.get("symbol") != SYMBOL or body.get("side") != "buy" or body.get("order_type") != "limit":
+        allowed = {"symbol", "side", "order_type", "quantity"}
+        if set(body) - allowed or body.get("symbol") != SYMBOL or body.get("side") != "buy" or body.get("order_type") != "market":
             pytest.fail("preview payload keys mismatched")
-        if Decimal(str(body.get("quantity"))) != Decimal(1) or Decimal(str(body.get("limit_price"))) != Decimal(100):
-            pytest.fail("preview payload quantity or limit mismatched")
+        if Decimal(str(body.get("quantity"))) != Decimal(1):
+            pytest.fail("preview payload quantity mismatched")
         encoded = json.dumps(body)
         if "105" in encoded or "52.5" in encoded or "52.50" in encoded:
             pytest.fail("preview payload included a historical close")
@@ -325,42 +323,36 @@ def test_chart_to_ticket_handoff(disposable_api) -> None:
         h._wait(driver).until(lambda current: current.switch_to.active_element.get_attribute("aria-label") == "Confirm paper order")
         driver.switch_to.active_element.send_keys(Keys.ENTER)
         summary = h._wait(driver).until(lambda current: h._order_summary(current) if len(h._order_summary(current)) == 1 else False)
-        if summary[0]["status"] != 200 or summary[0]["orderStatus"] != "open":
+        if summary[0]["status"] != 200 or summary[0]["orderStatus"] != "canceled":
             pytest.fail("order capture mismatch: " + json.dumps({"status": summary[0]["status"], "order_status": summary[0]["orderStatus"]}))
-        opened = h._wait(driver).until(lambda current: _owner_order(engine, email) if (_owner_order(engine, email) or {}).get("status") == "open" else False)
-        if opened["quantity"] != Decimal(1) or opened["remaining"] != Decimal(1) or opened["limit"] != Decimal(100) or opened["side"] != "buy":
-            pytest.fail("resting order quantity or limit mismatched")
+        order = h._wait(driver).until(lambda current: _owner_order(engine, email) if (_owner_order(engine, email) or {}).get("status") == "canceled" else False)
+        if order["quantity"] != Decimal(1) or order["remaining"] != Decimal(1) or order["limit"] is not None or order["side"] != "buy":
+            pytest.fail("market order quantity mismatched")
         if _symbol_order_count(engine) != 1:
-            pytest.fail("symbol book was not a single resting order")
+            pytest.fail("symbol book was not a single market order")
         counts = h._owner_activity_counts(engine, email)
         if counts["orders"] != before_login["orders"] + 1 or counts["order_requests"] != before_login["order_requests"] + 1:
             pytest.fail("order activity mismatch: " + json.dumps(counts))
         if counts["trades"] != before_login["trades"] or counts["holdings"] != before_login["holdings"] or counts["lots"] != before_login["lots"]:
-            pytest.fail("resting limit created a fill: " + json.dumps(counts))
+            pytest.fail("canceled market order created a fill: " + json.dumps(counts))
         if t._cash(engine, email) != cash_before:
-            pytest.fail("cash changed for the resting limit")
+            pytest.fail("cash changed for the canceled market order")
         _spa(driver, "/dashboard")
-        h._wait(driver).until(lambda current: h._money_after(current, "Cash") == _money(cash_before) and h._money_after(current, "Buying power") == _money(cash_before - Decimal(100)))
+        h._wait(driver).until(lambda current: h._money_after(current, "Cash") == _money(cash_before) and h._money_after(current, "Buying power") == _money(cash_before))
         _spa(driver, "/trades")
-        h._wait(driver).until(EC.presence_of_element_located((By.CSS_SELECTOR, f"button[aria-label='Details for {SYMBOL} order {opened['id']}']")))
-        details = driver.find_element(By.CSS_SELECTOR, f"button[aria-label='Details for {SYMBOL} order {opened['id']}']")
+        h._wait(driver).until(EC.presence_of_element_located((By.CSS_SELECTOR, f"button[aria-label='Details for {SYMBOL} order {order['id']}']")))
+        details = driver.find_element(By.CSS_SELECTOR, f"button[aria-label='Details for {SYMBOL} order {order['id']}']")
         driver.execute_script("arguments[0].focus();", details)
-        h._wait(driver).until(lambda current: current.switch_to.active_element.get_attribute("aria-label") == f"Details for {SYMBOL} order {opened['id']}")
+        h._wait(driver).until(lambda current: current.switch_to.active_element.get_attribute("aria-label") == f"Details for {SYMBOL} order {order['id']}")
         driver.switch_to.active_element.send_keys(Keys.ENTER)
-        state = h._wait(driver).until(lambda current: _details_match(current, opened["id"]))
+        state = h._wait(driver).until(lambda current: _details_match(current, order["id"]))
         fields = state.get("fields") or {}
         if any(fields.get(key) != value for key, value in _DETAIL_VALUES.items()):
             pytest.fail("order detail fields mismatched: " + json.dumps({"keys": sorted(fields)}))
         if any(phrase not in (state.get("text") or "") for phrase in _DETAIL_TEXT):
             pytest.fail("order detail copy mismatched")
-        region = driver.find_element(By.CSS_SELECTOR, f"[aria-label='Order {opened['id']} details']")
+        region = driver.find_element(By.CSS_SELECTOR, f"[aria-label='Order {order['id']} details']")
         t._shot(driver, region, ARTIFACTS / "order-detail.png")
-        h._click(driver, driver.find_element(By.CSS_SELECTOR, f"button[aria-label='Cancel {SYMBOL} order {opened['id']}']"))
-        h._wait(driver).until(lambda current: (_owner_order(engine, email) or {}).get("status") == "canceled")
-        if t._cash(engine, email) != cash_before:
-            pytest.fail("cash changed after cancel")
-        _spa(driver, "/dashboard")
-        h._wait(driver).until(lambda current: h._money_after(current, "Cash") == _money(cash_before) and h._money_after(current, "Buying power") == _money(cash_before))
         print(json.dumps({
             "check": "chart ticket handoff",
             "link": "symbol-only",
