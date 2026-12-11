@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 # Apply published base-image patches. libzstd1 is pinned to the trixie-security
 # fix for CVE-2026-124851. libc6 and libc-bin are pinned to the glibc fix for
